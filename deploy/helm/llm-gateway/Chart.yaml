@@ -1,0 +1,16 @@
+apiVersion: v2
+name: llm-gateway
+description: 智能 LLM 推理网关 — Go 网关 + Python Agent + 中间件 全栈部署
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+keywords:
+  - llm
+  - gateway
+  - ai-infra
+  - agent
+  - langgraph
+  - milvus
+maintainers:
+  - name: huliangsong
+    email: 2644437120@qq.com

@@ -1,0 +1,80 @@
+# ============================================
+# Go Gateway ConfigMap — 非敏感配置
+# ============================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gateway-config
+  namespace: llm-gateway
+data:
+  gateway.yaml: |
+    Name: gateway
+    Host: 0.0.0.0
+    Port: 8888
+    Mode: prod
+
+    Database:
+      Driver: mysql
+      DSN: ${MYSQL_DSN}
+      MaxOpenConns: 50
+      MaxIdleConns: 10
+      ConnMaxLifetime: 3600
+
+    Redis:
+      Addr: redis-service:6379
+      Password: ""
+      DB: 0
+
+    JWT:
+      Secret: ${JWT_SECRET}
+      Expire: 86400
+
+    RateLimit:
+      UserPerMinute: 20
+      APIPerSecond: 100
+
+    CircuitBreaker:
+      FailureThreshold: 3
+      Timeout: 30
+      HalfOpenMaxReqs: 3
+
+    GRPC:
+      AgentAddr: agent-service:50051
+      Timeout: 5
+      MaxRetries: 3
+
+    Providers:
+      - Name: openai
+        BaseURL: https://api.openai.com/v1
+        APIKey: ${OPENAI_API_KEY}
+        Models: [gpt-4o, gpt-4o-mini]
+        Timeout: 60
+        MaxRetries: 2
+      - Name: deepseek
+        BaseURL: https://api.deepseek.com/v1
+        APIKey: ${DEEPSEEK_API_KEY}
+        Models: [deepseek-chat, deepseek-reasoner]
+        Timeout: 60
+        MaxRetries: 2
+      - Name: zhipu
+        BaseURL: https://open.bigmodel.cn/api/paas/v4
+        APIKey: ${ZHIPU_API_KEY}
+        Models: [glm-4-plus, glm-4-flash]
+        Timeout: 60
+        MaxRetries: 2
+---
+# ============================================
+# Go Gateway Secret — 敏感信息
+# ============================================
+apiVersion: v1
+kind: Secret
+metadata:
+  name: gateway-secret
+  namespace: llm-gateway
+type: Opaque
+stringData:
+  mysql-dsn: "root:changeme@tcp(mysql-service:3306)/llm_gateway?charset=utf8mb4&parseTime=true&loc=Local"
+  jwt-secret: "change-me-in-production-use-k8s-secret"
+  openai-api-key: ""
+  deepseek-api-key: ""
+  zhipu-api-key: ""

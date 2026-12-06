@@ -1,0 +1,299 @@
+// ============================================================
+// go-zero API 接口定义文件 — 逐字段注释版
+// 文件位置: gateway/api/gateway.api
+// 作用: 定义网关的全部 HTTP 接口, goctl 根据这个文件自动生成
+//       handler / logic / types / routes 代码
+// ============================================================
+
+syntax = "v1"
+
+// ============================================================
+// info 块 — 项目元信息
+// ============================================================
+info (
+    title:   "LLM Gateway"          // 项目名称
+    desc:    "智能多模型推理网关 - 统一接入、智能路由、语义缓存、质量评估" // 一句话描述
+    author:  "huliangsong"          // 作者
+    email:   "2644437120@qq.com"    // 联系邮箱
+    version: "v1.0"                 // API 版本号
+)
+
+
+// ============================================================
+// 第一部分: 通用数据类型
+// 这些 type 定义了请求和响应的结构, goctl 会在 types.go 里生成对应的 Go struct
+// ============================================================
+
+// Message — 单条聊天消息
+// 兼容 OpenAI Chat Completions 的消息格式
+type Message {
+    Role    string `json:"role"`    // 角色: system(系统提示) / user(用户) / assistant(AI回复)
+    Content string `json:"content"` // 消息正文
+}
+
+// ChatRequest — 用户发起对话时的请求体
+// 对标 OpenAI POST /v1/chat/completions 的请求格式
+type ChatRequest {
+    Model       string    `json:"model"`              // 指定使用的模型名, 如 "gpt-4o" / "deepseek-chat"
+    Messages    []Message `json:"messages"`           // 对话历史, 至少包含一条 user 消息
+    Stream      bool      `json:"stream,optional"`    // 是否流式返回 (true=SSE逐字推送, false=一次性返回)
+    Temperature float64   `json:"temperature,optional"` // 随机性控制 0.0-2.0, 越高越随机
+    MaxTokens   int64     `json:"max_tokens,optional"`  // 限制生成的最大 Token 数
+}
+
+// ChatResponse — 非流式对话的响应体
+type ChatResponse {
+    ID      string `json:"id"`      // 本次请求的唯一ID (来自上游 Provider 的响应ID)
+    Object  string `json:"object"`  // 固定值 "chat.completion"
+    Model   string `json:"model"`   // 实际使用的模型名 (可能被路由Agent替换)
+    Content string `json:"content"` // AI 回复的文本内容
+    Usage   Usage  `json:"usage"`   // Token 用量统计
+    Cached  bool   `json:"cached"`  // 是否来自语义缓存 (true=缓存命中, false=实时推理)
+}
+
+// Usage — Token 用量统计
+type Usage {
+    PromptTokens     int64 `json:"prompt_tokens"`     // 输入消耗的 Token 数
+    CompletionTokens int64 `json:"completion_tokens"` // 输出消耗的 Token 数
+    TotalTokens      int64 `json:"total_tokens"`      // 总 Token 数 = prompt + completion
+}
+
+// AsyncTaskResponse — 异步任务提交后的即时响应
+// 用户提交异步任务后, 网关立即返回这个, 不等待 LLM 完成
+type AsyncTaskResponse {
+    TaskID string `json:"task_id"` // 任务唯一ID (UUID), 用于后续查询状态
+    Status string `json:"status"`  // 初始状态固定为 "pending"
+    Queue  string `json:"queue"`   // 任务进入的队列名 "llm.async.task"
+}
+
+// TaskStatusResponse — 查询异步任务状态的响应
+type TaskStatusResponse {
+    TaskID    string `json:"task_id"`          // 任务ID
+    Status    string `json:"status"`           // pending(排队中) / running(处理中) / completed(完成) / failed(失败)
+    Result    string `json:"result,optional"`  // 完成后才有: AI 回复的文本内容
+    Error     string `json:"error,optional"`   // 失败时才有: 错误原因
+    CreatedAt int64  `json:"created_at"`       // 任务创建时间 (Unix 时间戳, 秒)
+    UpdatedAt int64  `json:"updated_at"`       // 最后更新时间
+}
+
+// HealthResponse — 健康检查响应
+// 面试金句:"这个接口不只返回ok, 还返回每个Provider的熔断状态"
+type HealthResponse {
+    Status    string            `json:"status"`    // "ok" 表示服务正常
+    Version   string            `json:"version"`   // 服务版本号
+    Uptime    int64             `json:"uptime"`    // 服务已运行秒数
+    Providers map[string]string `json:"providers"` // key=Provider名, value=熔断状态(closed/open/half_open)
+}
+
+// ModelsResponse — 模型广场列表响应
+type ModelsResponse {
+    Models []ModelInfo `json:"models"` // 所有可用模型列表
+}
+
+// ModelInfo — 单个模型的信息
+// 面试金句:"模型列表是动态的——从配置文件和熔断器状态实时生成"
+type ModelInfo {
+    ID       string  `json:"id"`               // 模型唯一标识, 如 "gpt-4o"
+    Provider string  `json:"provider"`         // 所属供应商, 如 "openai"
+    Cost     float64 `json:"cost_per_1k_tokens"` // 每千Token单价(美元), 用于模型广场展示价格
+    Status   string  `json:"status"`           // 可用状态: closed(正常)/open(熔断)/half_open(半开)
+}
+
+
+// ============================================================
+// 第二部分: 认证相关类型
+// ============================================================
+
+// RegisterRequest — 用户注册
+type RegisterRequest {
+    Email    string `json:"email"`    // 注册邮箱
+    Password string `json:"password"` // 密码 (前端传输, 后端 bcrypt 加密后存储)
+    Code     string `json:"code"`     // 邮箱验证码 (当前开发环境不校验, 生产环境对接 Redis)
+}
+
+// LoginRequest — 用户登录
+type LoginRequest {
+    Email    string `json:"email"`    // 登录邮箱
+    Password string `json:"password"` // 登录密码
+}
+
+// SendCodeRequest — 发送邮箱验证码
+type SendCodeRequest {
+    Email string `json:"email"` // 接收验证码的邮箱
+}
+
+// AuthResponse — 注册/登录成功后的响应
+type AuthResponse {
+    Token     string `json:"token"`      // JWT Token, 后续请求放在 Authorization: Bearer <token>
+    ExpiresAt int64  `json:"expires_at"` // Token 过期时间 (Unix 时间戳, 秒)
+    UserID    int64  `json:"user_id"`    // 用户ID
+    Role      string `json:"role"`       // 角色: user(普通用户) / admin(管理员)
+}
+
+
+// ============================================================
+// 第三部分: API Key 管理
+// ============================================================
+
+// CreateKeyRequest — 创建 API Key
+type CreateKeyRequest {
+    Name         string `json:"name"`              // Key 的名称 (用于用户自己区分, 如 "生产环境Key")
+    MonthlyLimit int64  `json:"monthly_limit,optional"` // 月度 Token 限额, 默认 1000000
+}
+
+// KeyResponse — API Key 的响应信息
+type KeyResponse {
+    ID        int64  `json:"id"`         // Key 的数据库ID
+    Key       string `json:"key"`        // Key 值 (列表接口返回时脱敏: 前8位+****+后4位)
+    Name      string `json:"name"`       // Key 的名称
+    Status    string `json:"status"`     // active(正常) / revoked(已吊销)
+    CreatedAt int64  `json:"created_at"` // 创建时间 (Unix 时间戳)
+}
+
+
+// ============================================================
+// 第四部分: 统计相关
+// ============================================================
+
+// StatsResponse — 用量统计 (管理员查看)
+type StatsResponse {
+    TotalRequests int64   `json:"total_requests"`     // 总请求数
+    TotalTokens   int64   `json:"total_tokens"`       // 总 Token 消耗
+    TotalCost     float64 `json:"total_cost"`         // 总费用 (美元)
+    CacheHitRate  float64 `json:"cache_hit_rate"`     // 语义缓存命中率 (百分比)
+    AvgLatency    float64 `json:"avg_latency_ms"`     // 平均响应延迟 (毫秒)
+}
+
+
+// ============================================================
+// 第五部分: 服务定义
+// 这里定义了三组 API, 每组有独立的 URL 前缀和中间件
+// goctl 会根据这些定义自动生成 handler 和 routes.go
+// ============================================================
+
+// ──── chat 组: 对话服务 ────
+// 面试考点: 这个接口组配了 Auth 中间件 → 必须登录才能调
+@server (
+    prefix:     /api/v1      // URL 前缀
+    group:      chat         // 分组名, goctl 会生成 internal/handler/chat/ 目录
+    middleware: Auth          // 需要 JWT 鉴权
+)
+service gateway {
+    // 同步对话 (非流式)
+    // POST /api/v1/chat
+    // 请求体: ChatRequest, 响应: ChatResponse
+    @handler ChatHandler
+    post /chat (ChatRequest) returns (ChatResponse)
+
+    // 异步对话 (提交后立即返回 task_id)
+    // POST /api/v1/chat/async
+    // 请求体: ChatRequest, 响应: AsyncTaskResponse (只含 task_id)
+    @handler AsyncChatHandler
+    post /chat/async (ChatRequest) returns (AsyncTaskResponse)
+
+    // 查询异步任务状态
+    // GET /api/v1/chat/task/:task_id
+    // :task_id 是路径参数, 如 GET /api/v1/chat/task/uuid-123
+    @handler TaskStatusHandler
+    get /chat/task/:task_id returns (TaskStatusResponse)
+}
+
+
+// ──── auth 组: 认证服务 ────
+// 面试考点: 这组没有 middleware → 不需要登录就能访问
+@server (
+    prefix: /api/v1
+    group:  auth
+)
+service gateway {
+    // 注册
+    // POST /api/v1/register
+    // 请求体: RegisterRequest, 响应: AuthResponse (含 JWT Token)
+    @handler RegisterHandler
+    post /register (RegisterRequest) returns (AuthResponse)
+
+    // 登录
+    // POST /api/v1/login
+    // 请求体: LoginRequest, 响应: AuthResponse (含 JWT Token)
+    @handler LoginHandler
+    post /login (LoginRequest) returns (AuthResponse)
+
+    // 发送邮箱验证码 (开发环境 mock, 生产环境对接邮件服务+Redis)
+    // POST /api/v1/code
+    // 请求体: SendCodeRequest, 无响应体
+    @handler SendCodeHandler
+    post /code (SendCodeRequest)
+}
+
+
+// ──── admin 组: 管理服务 ────
+// 面试考点: Auth 中间件只校验了"是否登录",
+//           routes.go 里额外加了 Admin 中间件校验"是否是管理员"
+@server (
+    prefix:     /api/v1
+    group:      admin
+    middleware: Auth          // 需要 JWT 鉴权 (Admin 中间件在 routes.go 手动添加)
+)
+service gateway {
+    // 健康检查
+    // GET /api/v1/health
+    // 返回服务状态 + 各个 Provider 的熔断状态
+    @handler HealthHandler
+    get /health returns (HealthResponse)
+
+    // 模型广场列表
+    // GET /api/v1/models
+    // 返回所有可用模型 + 单价 + 状态
+    @handler ModelsHandler
+    get /models returns (ModelsResponse)
+
+    // 用量统计
+    // GET /api/v1/stats
+    // 返回全局统计: 总请求/总Token/总费用/缓存命中率/平均延迟
+    @handler StatsHandler
+    get /stats returns (StatsResponse)
+
+    // 创建 API Key
+    // POST /api/v1/keys
+    // 请求体: CreateKeyRequest, 响应: KeyResponse (包含完整Key, 只展示一次!)
+    @handler CreateKeyHandler
+    post /keys (CreateKeyRequest) returns (KeyResponse)
+
+    // 列出用户的所有 API Key
+    // GET /api/v1/keys
+    // 返回 Key 列表 (Key 值脱敏: sk-xxxx****abcd)
+    @handler ListKeysHandler
+    get /keys returns ([]KeyResponse)
+}
+
+
+// ============================================================
+// 面试速查表
+// ============================================================
+//
+// 这个文件定义了 11 个 API 端点, 分 3 组:
+//
+// ┌──────────┬────────────────────────────────┬──────────┐
+// │ 分组     │ 端点                           │ 鉴权     │
+// ├──────────┼────────────────────────────────┼──────────┤
+// │ chat     │ POST /api/v1/chat              │ Auth     │
+// │          │ POST /api/v1/chat/async        │ Auth     │
+// │          │ GET  /api/v1/chat/task/:id     │ Auth     │
+// ├──────────┼────────────────────────────────┼──────────┤
+// │ auth     │ POST /api/v1/register          │ 无       │
+// │          │ POST /api/v1/login             │ 无       │
+// │          │ POST /api/v1/code              │ 无       │
+// ├──────────┼────────────────────────────────┼──────────┤
+// │ admin    │ GET  /api/v1/health            │ Auth+Admin│
+// │          │ GET  /api/v1/models            │ Auth+Admin│
+// │          │ GET  /api/v1/stats             │ Auth+Admin│
+// │          │ POST /api/v1/keys              │ Auth+Admin│
+// │          │ GET  /api/v1/keys              │ Auth+Admin│
+// └──────────┴────────────────────────────────┴──────────┘
+//
+// goctl 根据这个文件自动生成:
+//   internal/types/types.go      → 所有 type 对应的 Go struct
+//   internal/handler/*.go        → 11 个 HTTP handler 函数
+//   internal/logic/*.go          → 11 个业务逻辑空壳 (你来填)
+//   internal/handler/routes.go   → 路由注册 (中间件绑定)
+//   internal/middleware/authMiddleware.go → Auth 中间件骨架

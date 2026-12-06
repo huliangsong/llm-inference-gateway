@@ -1,0 +1,50 @@
+syntax = "proto3";
+
+package cache;
+option go_package = "gateway/proto/cache";
+
+// CacheService 语义缓存服务
+// Python Agent 基于向量相似度判断是否可以复用历史缓存
+service CacheService {
+  // CheckCache 检查语义缓存是否命中
+  rpc CheckCache(CacheRequest) returns (CacheResponse);
+
+  // BatchCheck 批量检查缓存（流式）
+  rpc BatchCheck(stream CacheRequest) returns (stream CacheResponse);
+
+  // StoreCache 存入缓存
+  rpc StoreCache(StoreRequest) returns (StoreResponse);
+}
+
+message CacheRequest {
+  string request_id    = 1;
+  string query         = 2;  // 用户问题原文
+  repeated Message messages = 3; // 完整对话历史
+}
+
+message Message {
+  string role    = 1;
+  string content = 2;
+}
+
+message CacheResponse {
+  bool   hit              = 1;  // 是否命中缓存
+  string cached_response  = 2;  // 缓存的回复内容（命中时返回）
+  double similarity       = 3;  // 相似度分数 0.0-1.0
+  string decision         = 4;  // direct_cache | verify | no_cache
+  string verify_needed    = 5;  // 是否需要二次验证
+}
+
+message StoreRequest {
+  string request_id    = 1;
+  string query         = 2;
+  string response      = 3;  // 模型回复
+  string model         = 4;  // 使用的模型
+  int32  prompt_tokens = 5;
+  int32  completion_tokens = 6;
+}
+
+message StoreResponse {
+  bool   success    = 1;
+  string cache_id   = 2;
+}

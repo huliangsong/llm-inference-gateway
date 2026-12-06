@@ -1,0 +1,35 @@
+# ============================================
+# Go Gateway Dockerfile
+# ============================================
+FROM golang:1.25-alpine AS builder
+
+WORKDIR /app
+
+# 先复制依赖文件
+COPY gateway/go.mod gateway/go.sum ./
+RUN go mod download
+
+# 复制源码
+COPY gateway/ ./
+
+# 构建
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /gateway gateway.go
+
+# ========== 运行阶段 ==========
+FROM alpine:3.21
+
+RUN apk add --no-cache ca-certificates tzdata curl && \
+    cp /usr/share/zoneinfo/Asia/Shanghai /etc/localtime
+
+WORKDIR /app
+
+COPY --from=builder /gateway .
+COPY gateway/etc/ /app/etc/
+COPY config/ /app/config/
+
+EXPOSE 8888 9091
+
+HEALTHCHECK --interval=15s --timeout=3s --retries=3 \
+    CMD curl -f http://localhost:8888/api/v1/health || exit 1
+
+ENTRYPOINT ["./gateway", "-f", "etc/gateway.yaml"]

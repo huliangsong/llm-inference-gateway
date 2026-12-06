@@ -1,0 +1,58 @@
+# ========== Go ==========
+*.exe
+*.test
+*.out
+go.work
+/vendor/
+
+# ========== Python ==========
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+*.egg
+
+# ========== IDE ==========
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# ========== OS ==========
+.DS_Store
+Thumbs.db
+
+# ========== 环境变量 & 密钥 ==========
+.env
+.env.*
+*.pem
+*.key
+config/config.local.yaml
+
+# ========== 中间件数据 ==========
+data/
+volumes/
+
+# ========== K8s ==========
+kubeconfig
+*.kubeconfig
+
+# ========== 临时文件 ==========
+tmp/
+temp/
+*.log
+
+# ========== 私人求职与开发文档 ==========
+INTERVIEW_PREP.md
+PROJECT_PLAN.md
+RESUME.md
+PITFALLS.md
+ONBOARDING.md
+AGENT_STATE_DIAGRAMS.md
+METRICS_ANALYSIS.md
+DEPLOYMENT.md
+TECHNICAL_WHITEPAPER.md

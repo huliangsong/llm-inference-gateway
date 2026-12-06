@@ -1,0 +1,190 @@
+# ===========================================
+# LLM Gateway — go-zero 规范配置
+# ===========================================
+# go-zero 约定:
+#   - RestConf 内嵌字段 (Name/Host/Port/Mode/Timeout) 写在 yaml 根层级
+#   - 环境变量占位: ${VAR:default} — 运维不改 yaml, 只设环境变量
+#   - 敏感信息 (APIKey/Secret) 绝不写死在 yaml, 必须走环境变量
+# ===========================================
+
+# ---- go-zero RestConf (内嵌, 必须写在根层级) ----
+Name: llm-gateway
+Host: 0.0.0.0
+Port: 8888
+Mode: dev              # dev | test | pro
+Timeout: 30000         # ms, go-zero 默认 3000 (3s), LLM 场景需要更长
+Log:
+  Mode: console        # go-zero LogConf: console | file | volume
+  Level: debug         # debug | info | error
+  Encoding: plain      # json | plain
+
+# ---- 数据库 ----
+Database:
+  Driver: mysql
+  DSN: ${MYSQL_DSN:root:123456@tcp(127.0.0.1:3306)/llm_gateway?charset=utf8mb4&parseTime=true&loc=Local}
+  MaxOpenConns: 50
+  MaxIdleConns: 10
+  ConnMaxLifetime: 3600
+
+# ---- Redis ----
+Redis:
+  Addr: ${REDIS_ADDR:127.0.0.1:6379}
+  Password: ${REDIS_PASSWORD:}
+  DB: 0
+
+# ---- JWT ----
+JWT:
+  Secret: ${JWT_SECRET:change-me-in-production}
+  Expire: 86400
+  RefreshExpire: 604800
+
+# ---- 限流 ----
+RateLimit:
+  UserPerMinute: 20
+  APIPerSecond: 100
+  PremiumPerMinute: 5
+
+# ---- 熔断 ----
+CircuitBreaker:
+  FailureThreshold: 3
+  Timeout: 30
+  HalfOpenMaxReqs: 3
+
+# ---- gRPC ----
+GRPC:
+  AgentAddr: ${GRPC_AGENT_ADDR:127.0.0.1:50051}
+  Timeout: 5
+  MaxRetries: 3
+
+# ---- LLM Providers (全配置化, 加模型只需要在这里加一段) ----
+Providers:
+  - name: openai
+    base_url: ${OPENAI_BASE_URL:https://api.openai.com/v1}
+    api_key: ${OPENAI_API_KEY:}
+    timeout: 60
+    max_retries: 2
+    models:
+      - name: gpt-4o
+        tier: premium
+        prompt_price: 0.00250
+        completion_price: 0.01000
+        max_tokens: 128000
+        retry_model: ""
+        max_retries: 1
+
+      - name: gpt-4o-mini
+        tier: standard
+        prompt_price: 0.00015
+        completion_price: 0.00060
+        max_tokens: 128000
+        retry_model: gpt-4o
+        max_retries: 1
+
+  - name: deepseek
+    base_url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com/v1}
+    api_key: ${DEEPSEEK_API_KEY:}
+    timeout: 60
+    max_retries: 2
+    models:
+      - name: deepseek-chat
+        tier: standard
+        prompt_price: 0.00014
+        completion_price: 0.00028
+        max_tokens: 64000
+        retry_model: deepseek-reasoner
+        max_retries: 1
+
+      - name: deepseek-reasoner
+        tier: premium
+        prompt_price: 0.00055
+        completion_price: 0.00219
+        max_tokens: 64000
+        retry_model: gpt-4o
+        max_retries: 1
+
+  - name: zhipu
+    base_url: ${ZHIPU_BASE_URL:https://open.bigmodel.cn/api/paas/v4}
+    api_key: ${ZHIPU_API_KEY:}
+    timeout: 60
+    max_retries: 2
+    models:
+      - name: glm-4-flash
+        tier: budget
+        prompt_price: 0.00000
+        completion_price: 0.00000
+        max_tokens: 128000
+        retry_model: glm-4-plus
+        max_retries: 1
+
+      - name: glm-4-plus
+        tier: premium
+        prompt_price: 0.00700
+        completion_price: 0.00700
+        max_tokens: 128000
+        retry_model: gpt-4o
+        max_retries: 1
+
+# ---- 请求处理流水线 ----
+# 控制一次 Chat 请求经过哪些处理环节, 以及每个环节的阈值策略
+#   • enabled: false → 跳过该环节 (dev 环境关掉可加速调试)
+#   • 所有阈值运维可调, 不同业务线可以配不同值:
+#       客服场景 → pass_threshold: 60 (容忍度高)
+#       合同审查 → pass_threshold: 85 (容忍度低)
+Pipeline:
+
+  # ====== 语义缓存 ======
+  # tryCache() → gRPC Cache Agent → Milvus 向量检索
+  # 两个阈值形成三区:
+  #   sim ≥ 0.92    → direct_cache   (直接复用, 不调 LLM)
+  #   0.85 ≤ sim < 0.92 → verify    (轻量 LLM 二次语义确认)
+  #   sim < 0.85    → no_cache       (不走缓存, 正常调 LLM)
+  Cache:
+    enabled: true   # 要不要走缓存的开关
+    similarity_threshold: 0.92     # 直接返回缓存的相似度下限
+    verify_threshold: 0.85         # 进入二次确认的相似度下限
+    ttl: 168h                      # 缓存有效期 7 天 (缓存通常 7 天内复用)
+
+  # ====== 智能路由 ======
+  # tryRouterAgent() → gRPC Router Agent
+  # 触发时机: ① model="auto"  ② L1 同级平替耗尽
+  # 不做的事情: 每请求都路由 (只在用户要求或降级时触发)
+  Route:
+    enabled: true
+    timeout: 2                    # Router Agent gRPC 超时 (秒)
+
+  # ====== 质量评估 ======
+  # tryEvaluate() → gRPC Evaluation Agent
+  # 四维评分: 安全(30%) + 准确(30%) + 相关(25%) + 格式(15%)
+  # 三区判定:
+  #   score ≥ pass_threshold(70) → pass (A/B级, 通过)
+  #   reject_threshold(30) ≤ score < 70 → retry (C/D级, 换 retry_model 重试)
+  #   score < reject_threshold(30) → reject (F级, 安全问题, 直接拒绝)
+  Evaluate:
+    enabled: true
+    pass_threshold: 70            # ≥此分通过 (可调: 客服60, 合同审查85)
+    reject_threshold: 30          # <此分直接拒绝 (通常对应安全分<30)
+    timeout: 3                    # 评估 LLM 调用超时 (秒)
+    eval_model: deepseek-chat     # 评估用轻量模型 (成本低, 非核心链路)
+
+# ---- 异步任务 ----
+# RabbitMQ Worker 消费配置, 用于: 长时推理/视频生成/批量处理
+# 流程: 提交→入队(llm.async.task)→Worker消费→完成→用户轮询GET /task/{id}
+AsyncTask:
+  MaxRetries: 3                   # 失败最大重试次数
+  RetryBackoff: 5                 # 重试间隔 (秒)
+  TaskTimeout: 300                # 单任务超时 (秒, 5分钟)
+
+# ---- 可观测 ----
+Observability:
+  # Prometheus 指标暴露 — GET /metrics (端口 9091)
+  # 指标: QPS / P99延迟 / 错误率 / Token消耗 / 缓存命中率
+  Prometheus:
+    Enabled: true
+    Port: 9091
+
+  # OpenTelemetry 全链路追踪 (可选)
+  # 采样率 0.1 = 10% 请求记录完整 trace (避免存储爆炸)
+  Tracing:
+    Enabled: false
+    Endpoint: ""                  # OTLP Collector 地址, 如 jaeger:4317
+    Sampler: 0.1                  # 10% 采样率

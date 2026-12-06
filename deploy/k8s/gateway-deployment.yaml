@@ -1,0 +1,190 @@
+# ============================================
+# Go Gateway Deployment + Service + HPA
+# ============================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  namespace: llm-gateway
+  labels:
+    app: gateway
+    component: api-gateway
+spec:
+  replicas: 2  # 最小 2 副本，HPA 自动扩缩
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0  # 零停机部署
+  selector:
+    matchLabels:
+      app: gateway
+  template:
+    metadata:
+      labels:
+        app: gateway
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9091"
+        prometheus.io/path: "/metrics"
+    spec:
+      # Pod 反亲和：尽量分散到不同节点
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: gateway
+                topologyKey: kubernetes.io/hostname
+
+      containers:
+        - name: gateway
+          image: llm-gateway:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8888
+              protocol: TCP
+            - name: metrics
+              containerPort: 9091
+              protocol: TCP
+
+          # 环境变量（从 Secret + ConfigMap 注入）
+          env:
+            - name: MYSQL_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: gateway-secret
+                  key: mysql-dsn
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: gateway-secret
+                  key: jwt-secret
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gateway-secret
+                  key: openai-api-key
+            - name: DEEPSEEK_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gateway-secret
+                  key: deepseek-api-key
+            - name: ZHIPU_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gateway-secret
+                  key: zhipu-api-key
+
+          # ConfigMap 挂载（需程序支持读取 /app/config/gateway.yaml）
+          volumeMounts:
+            - name: config
+              mountPath: /app/etc/gateway.yaml
+              subPath: gateway.yaml
+
+          # 资源限制
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+
+          # 存活探针
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 8888
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
+
+          # 就绪探针
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 8888
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+
+      volumes:
+        - name: config
+          configMap:
+            name: gateway-config
+
+---
+# ============================================
+# Gateway Service
+# ============================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway-service
+  namespace: llm-gateway
+  labels:
+    app: gateway
+spec:
+  type: ClusterIP
+  selector:
+    app: gateway
+  ports:
+    - name: http
+      port: 8888
+      targetPort: 8888
+      protocol: TCP
+    - name: metrics
+      port: 9091
+      targetPort: 9091
+      protocol: TCP
+
+---
+# ============================================
+# HorizontalPodAutoscaler
+# ============================================
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: gateway-hpa
+  namespace: llm-gateway
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: gateway
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    # CPU 使用率 > 70% 触发扩容
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+    # 内存使用率 > 80% 触发扩容
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 80
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0     # 扩容立即生效
+      policies:
+        - type: Percent
+          value: 100                     # 每次扩容 100%
+          periodSeconds: 30
+    scaleDown:
+      stabilizationWindowSeconds: 300   # 缩容冷却 5 分钟（防抖动）
+      policies:
+        - type: Pods
+          value: 1                       # 每次缩容 1 个 Pod
+          periodSeconds: 60

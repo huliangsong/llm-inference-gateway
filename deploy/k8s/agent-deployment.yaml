@@ -1,0 +1,175 @@
+# ============================================
+# Python Agent K8s 资源
+# ============================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent
+  namespace: llm-gateway
+  labels:
+    app: agent
+    component: python-agent
+spec:
+  replicas: 2  # 最小 2 副本
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: agent
+  template:
+    metadata:
+      labels:
+        app: agent
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: agent
+                topologyKey: kubernetes.io/hostname
+
+      containers:
+        - name: agent
+          image: llm-agent:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: grpc
+              containerPort: 50051
+              protocol: TCP
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+
+          # 环境变量
+          env:
+            - name: PYTHONUNBUFFERED
+              value: "1"
+            - name: DEEPSEEK_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gateway-secret
+                  key: deepseek-api-key
+                  optional: true
+            - name: MILVUS_HOST
+              value: milvus-service
+            - name: MILVUS_PORT
+              value: "19530"
+            - name: REDIS_ADDR
+              value: redis-service:6379
+            - name: RABBITMQ_URL
+              value: amqp://guest:guest@rabbitmq-service:5672/
+
+          # 资源限制（Agent 是 CPU 密集型，给更多资源）
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: 1000m
+              memory: 1Gi
+
+          # 启动探针（Agent 启动较慢，需要加载模型）
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 30
+            periodSeconds: 5
+            failureThreshold: 12  # 最多等 30+5*12=90s
+
+          # 存活探针
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
+
+          # 就绪探针
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+
+---
+# ============================================
+# Agent Service（gRPC + HTTP 双端口）
+# ============================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-service
+  namespace: llm-gateway
+  labels:
+    app: agent
+spec:
+  type: ClusterIP
+  selector:
+    app: agent
+  ports:
+    - name: grpc
+      port: 50051
+      targetPort: 50051
+      protocol: TCP
+    - name: http
+      port: 8000
+      targetPort: 8000
+      protocol: TCP
+
+---
+# ============================================
+# Agent HPA（基于 CPU + 内存）
+# ============================================
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: agent-hpa
+  namespace: llm-gateway
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: agent
+  minReplicas: 2
+  maxReplicas: 8  # Agent 扩容上限比 Gateway 少（GPU/模型资源受限）
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 80
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 60    # 扩容稳定窗口 1 分钟
+      policies:
+        - type: Pods
+          value: 2                       # 每次扩容 2 Pod
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 600   # 缩容冷却 10 分钟（Agent 启动慢）
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 120

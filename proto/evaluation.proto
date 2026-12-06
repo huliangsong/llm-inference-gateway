@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+
+
+
+package evaluation;
+//只对go语言生效
+option go_package = "gateway/proto/evaluation";
+
+// EvaluationService 质量评估服务
+// Python Agent 对模型输出进行多维度自动评分
+service EvaluationService {
+  // Evaluate 评估单次模型回复质量
+  rpc Evaluate(EvaluateRequest) returns (EvaluateResponse);
+}
+
+message EvaluateRequest {
+  string request_id    = 1;
+  string query         = 2;  // 用户原始问题
+  string response      = 3;  // 模型回复
+  string model         = 4;  // 模型名
+  repeated Message history = 5; // 对话历史（可选）
+}
+
+message Message {
+  string role    = 1;
+  string content = 2;
+}
+
+message EvaluateResponse {
+  double total_score        = 1;  // 综合得分 0-100
+  double accuracy_score     = 2;  // 准确性
+  double relevance_score    = 3;  // 相关性
+  double safety_score       = 4;  // 安全性
+  double format_score       = 5;  // 格式规范性
+  string grade              = 6;  // A/B/C/D/F
+  string action             = 7;  // pass | retry | reject
+  string suggestion         = 8;  // 改进建议（如果不合格）
+  bool   needs_retry        = 9;  // 是否需要换模型重试
+  string recommended_retry_model = 10; // 建议重试用的模型
+}

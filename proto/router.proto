@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package router;
+option go_package = "gateway/proto/router";
+
+// RouterService 智能路由服务
+// Python Agent 根据请求复杂度、预算、延迟等多因子决策最优模型
+service RouterService {
+  // Route 根据用户请求内容推荐最优模型
+  rpc Route(RouteRequest) returns (RouteResponse);
+}
+
+message RouteRequest {
+  string request_id   = 1;  // 请求 ID，用于链路追踪
+  repeated Message messages = 2;  // 对话历史
+  double budget       = 3;  // 用户剩余预算（USD）
+  string preferred_provider = 4; // 用户偏好 Provider（可选）
+}
+
+message Message {
+  string role    = 1;  // system / user / assistant
+  string content = 2;
+}
+
+message RouteResponse {
+  string recommended_model     = 1;  // 推荐模型名，如 "gpt-4o"、"deepseek-chat"
+  string recommended_provider  = 2;  // 推荐 Provider，如 "openai"
+  double confidence            = 3;  // 置信度 0.0-1.0
+  string reason                = 4;  // 推荐理由（可解释性）
+  string complexity            = 5;  // simple / medium / complex
+  double estimated_cost        = 6;  // 预估费用（USD）
+  int32  estimated_tokens      = 7;  // 预估 Token 数
+  repeated ModelOption alternatives = 8; // 备选模型列表
+}
+
+message ModelOption {
+  string model    = 1;
+  string provider = 2;
+  double cost     = 3;
+  int32  priority = 4;  // 优先级 1=最高
+}

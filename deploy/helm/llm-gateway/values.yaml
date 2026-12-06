@@ -1,0 +1,132 @@
+# ============================================
+# LLM Gateway Helm Chart — 默认配置
+# 部署时覆盖: helm install --set gateway.replicas=3
+# ============================================
+
+# 命名空间
+namespace: llm-gateway
+
+# ============ Go Gateway ============
+gateway:
+  replicas: 2
+  image:
+    repository: llm-gateway
+    tag: latest
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  hpa:
+    minReplicas: 2
+    maxReplicas: 10
+    cpuTarget: 70
+    memoryTarget: 80
+  service:
+    port: 8888
+    metricsPort: 9091
+
+# ============ Python Agent ============
+agent:
+  replicas: 2
+  image:
+    repository: llm-agent
+    tag: latest
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  hpa:
+    minReplicas: 2
+    maxReplicas: 8
+    cpuTarget: 70
+    memoryTarget: 80
+  service:
+    grpcPort: 50051
+    httpPort: 8000
+
+# ============ MySQL ============
+mysql:
+  enabled: true
+  image: mysql:8.0
+  replicas: 1
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
+  storage: 10Gi
+  database: llm_gateway
+  rootPassword: changeme
+
+# ============ Redis ============
+redis:
+  enabled: true
+  image: redis:7-alpine
+  replicas: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
+  storage: 5Gi
+
+# ============ RabbitMQ ============
+rabbitmq:
+  enabled: true
+  image: rabbitmq:3.13-management-alpine
+  replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 300m
+      memory: 512Mi
+  storage: 5Gi
+
+# ============ Milvus ============
+milvus:
+  enabled: true
+  image: milvusdb/milvus:v2.5.0
+  replicas: 1
+  resources:
+    requests:
+      cpu: 200m
+      memory: 512Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
+  storage: 20Gi
+
+# ============ 应用配置 ============
+config:
+  jwt:
+    secret: change-me-in-production
+    expire: 86400
+  rateLimit:
+    userPerMinute: 20
+    apiPerSecond: 100
+  circuitBreaker:
+    failureThreshold: 3
+    timeout: 30
+    halfOpenMaxReqs: 3
+
+# ============ 密钥（生产环境用 sealed-secrets 或外部 vault） ============
+secrets:
+  mysqlDsn: "root:changeme@tcp(mysql-service:3306)/llm_gateway?charset=utf8mb4&parseTime=true&loc=Local"
+  jwtSecret: "change-me-in-production"
+  openaiApiKey: ""
+  deepseekApiKey: ""
+  zhipuApiKey: ""
